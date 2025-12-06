@@ -1,0 +1,105 @@
+image: python:3.11
+
+stages:
+  - prepare
+  - lint
+  - test
+  - build
+  - deploy
+
+variables:
+  PIP_CACHE_DIR: "$CI_PROJECT_DIR/.cache/pip"
+  PYTHONPATH: "$CI_PROJECT_DIR"
+
+.cache: &cache
+  key: "$CI_COMMIT_REF_SLUG"
+  paths:
+    - .cache/pip
+    - .venv/
+
+.install-deps: &install-deps
+  - python -m venv .venv
+  - source .venv/bin/activate
+  - pip install --upgrade pip
+  - pip install -r app/requirements.txt -r app/requirements-dev.txt
+
+prepare:python:
+  stage: prepare
+  cache:
+    <<: *cache
+    policy: pull-push
+  script:
+    - *install-deps
+  artifacts:
+    paths:
+      - .venv/
+      - .cache/pip
+    expire_in: 1h
+
+lint:python:
+  stage: lint
+  cache:
+    <<: *cache
+    policy: pull
+  needs: ["prepare:python"]
+  script:
+    - source .venv/bin/activate
+    - ruff check app/src app/tests
+
+test:python:
+  stage: test
+  cache:
+    <<: *cache
+    policy: pull
+  needs: ["lint:python"]
+  script:
+    - source .venv/bin/activate
+    - pytest app/tests --cov=app --cov-report=xml
+  artifacts:
+    paths:
+      - coverage.xml
+    expire_in: 1 week
+
+build:image:
+  image: docker:25
+  stage: build
+  services:
+    - name: docker:25-dind
+      command: ["--mtu=1460"]
+  variables:
+    DOCKER_TLS_CERTDIR: ""
+    IMAGE_TAG: "$CI_REGISTRY_IMAGE:$CI_COMMIT_SHA"
+  needs: ["test:python"]
+  before_script:
+    - echo "$CI_REGISTRY_PASSWORD" | docker login -u "$CI_REGISTRY_USER" --password-stdin "$CI_REGISTRY"
+  script:
+    - docker build -t "$IMAGE_TAG" -f Dockerfile .
+    - docker push "$IMAGE_TAG"
+  artifacts:
+    reports:
+      dotenv: build.env
+
+deploy:staging:
+  stage: deploy
+  image: alpine:3.19
+  needs: ["build:image"]
+  environment:
+    name: staging
+    url: https://staging.example.com
+  script:
+    - echo "Deploy via GitLab Agent/Helm here (stub)."
+  rules:
+    - if: '$CI_COMMIT_BRANCH == "main"'
+
+deploy:prod:
+  stage: deploy
+  image: alpine:3.19
+  needs: ["deploy:staging"]
+  environment:
+    name: production
+    url: https://example.com
+  when: manual
+  script:
+    - echo "Promote to production via Helm with approvals (stub)."
+  rules:
+    - if: '$CI_COMMIT_BRANCH == "main"'
